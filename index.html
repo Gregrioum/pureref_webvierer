@@ -30,7 +30,8 @@
       --ui-danger-soft: rgba(220, 38, 38, 0.12);
       --ui-success: #16a34a;
       --ui-shadow: 0 8px 28px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
-      --canvas-bg: #262626;
+      --canvas-bg: #e4e4e7;
+      --thumb-bg: #ededf0;
     }
     :root[data-theme="dark"] {
       color-scheme: dark;
@@ -49,6 +50,7 @@
       --ui-success: #22c55e;
       --ui-shadow: 0 10px 32px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
       --canvas-bg: #262626;
+      --thumb-bg: #1f1f22;
     }
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -191,7 +193,7 @@
     /* Board Viewport & Bottom-Right Zoom Dock (v2) */
     .board-stage > [role="group"] {
       position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0;
-      border: 0; border-radius: 0; background: var(--canvas-bg);
+      border: 0; border-radius: 0; background: var(--canvas-bg) !important;
     }
     .board-controls {
       position: absolute; z-index: 35;
@@ -214,7 +216,7 @@
     }
     .image-gallery > li { min-width: 0; }
     .image-gallery button {
-      background: #1f1f22 !important; border: 1px solid var(--ui-border) !important;
+      background: var(--thumb-bg) !important; border: 1px solid var(--ui-border) !important;
       border-radius: 10px !important; color: var(--ui-text) !important;
       transition: border-color .14s, transform .12s !important;
     }
@@ -254,7 +256,7 @@
     dialog [class*="border-"] { border-color: var(--ui-border) !important; }
     dialog [class*="text-[#171717]"] { color: var(--ui-text) !important; }
     dialog [class*="text-[#666666]"] { color: var(--ui-muted) !important; }
-    dialog [class*="bg-white"] { background: #141416 !important; }
+    dialog [class*="bg-white"] { background: var(--thumb-bg) !important; }
     dialog button:not(.primary):hover { background: var(--ui-hover) !important; }
 
     @media (max-width: 720px) {
