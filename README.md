@@ -1,8 +1,40 @@
-# PureRef Web Viewer
+# PureRef Web Viewer & Editor (v1 + v2)
 
-A lightweight, standalone viewer for opening PureRef `.pur` boards in your browser. View your reference board across the full page, inspect individual images, and export your work without installing PureRef.
+A lightweight, standalone web app for opening, editing, and saving PureRef `.pur` boards in your browser without installing PureRef.
 
-**[Open the viewer](https://gregrioum.github.io/pureref_webvierer/)**
+* **[Open Main Page (v1 Viewer + v1/v2 Switcher)](https://gregrioum.github.io/pureref_webvierer/)** — [`index.html`](./index.html)
+* **[Open Version 2 Editor (Edit & Save `.pur`)](https://gregrioum.github.io/pureref_webvierer/v2/)** — [`v2/index.html`](./v2/index.html)
+* **[Open Untouched Original Viewer (v1 Archive)](https://gregrioum.github.io/pureref_webvierer/v1/)** — [`v1/index.html`](./v1/index.html)
+
+## Version 2 — PureRef Web Editor (`v2/index.html`)
+
+Version 2 preserves the untouched original viewer in [`v1/index.html`](./v1/index.html), adds a v1/v2 version switcher to [`index.html`](./index.html), and provides a dedicated browser editor in [`v2/`](./v2/) for editing and saving existing PureRef 2.x `.pur` boards:
+
+- **In-place `.pur` editing & saving:** Opens PureRef 2.x SQLite boards directly in the browser (using bundled `sql.js` WASM — 100% local, nothing uploaded) and mutates only edited rows, preserving untouched columns, settings, and unknown metadata.
+- **Direct overwrite (`Ctrl+S`):** In Chrome/Edge over HTTPS or `localhost`, opening via **Open a .pur file** retains a File System Access handle so `Ctrl+S` saves directly back to the original `.pur` file (with **Save As…** / download fallback everywhere else, including offline `file://`).
+- **Canvas editing tools:**
+  - Select, multi-select (Shift+click or marquee), drag to move, corner handles to scale, top handle to rotate (Shift snaps 15°), flip H/V, opacity, and z-order controls.
+  - Edit existing notes inline (double-click) or via the Inspector (text, font size, bold/italic, alignment, colors), and add new notes (`T`).
+  - Freehand drawing (`D`) saved as native PureRef 2.1 version-100 stroke records.
+  - Embed new images by clicking **+ Image** or dragging image files onto an open board (with automatic MD5 checksum deduplication).
+  - Create groups (`Ctrl+G`), edit group background colors, ungroup (`Ctrl+Shift+G`), reset image crops, and delete items (`Del`).
+  - Multi-step **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`).
+- **Full v1 compatibility:** PureRef 1.x files can still be opened for viewing and ZIP/PNG/PDF export (read-only), and all v1 exports (ZIP, PNG, PDF, image gallery, light/dark themes, fullscreen) are included.
+
+### Running Version 2 tests
+
+Run both the original v1 regression test and the v2 SQLite round-trip editor test (Node.js required):
+
+```bash
+node tests/shapes.test.cjs
+node tests/v2-editor.test.cjs
+```
+
+---
+
+## Original Viewer (v1 — `index.html`)
+
+**[Open the original viewer](https://gregrioum.github.io/pureref_webvierer/)**
 
 ## Features
 

@@ -35,9 +35,21 @@
     .app-header { position:fixed; top:max(16px,env(safe-area-inset-top));
       left:max(16px,env(safe-area-inset-left)); right:max(16px,env(safe-area-inset-right));
       z-index:20; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; pointer-events:none; }
-    .app-brand, .app-actions, .control-panel, .empty-card, .board-controls, .viewer-message {
+    .app-brand, .app-actions, .version-switch, .control-panel, .empty-card, .board-controls, .viewer-message {
       color:var(--ui-text); background:var(--ui-bg); border:1px solid var(--ui-border);
       border-radius:12px; box-shadow:var(--ui-shadow); pointer-events:auto; }
+    .version-switch { display:inline-flex; align-items:center; gap:4px; padding:4px; }
+    .version-tab { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:0 12px;
+      border-radius:8px; font-size:13px; font-weight:600; text-decoration:none; color:var(--ui-muted);
+      transition:background .12s, color .12s; white-space:nowrap; }
+    .version-tab:hover { background:var(--ui-hover); color:var(--ui-text); }
+    .version-tab.active { background:var(--ui-primary); color:var(--ui-on-primary); }
+    .version-pill-new { font-size:10px; font-weight:700; padding:2px 6px; border-radius:999px;
+      background:#2563eb; color:#fff; letter-spacing:.02em; }
+    .version-banner { margin-top:16px; padding-top:14px; border-top:1px solid var(--ui-border);
+      font-size:12px; color:var(--ui-muted); }
+    .version-banner a { color:#2563eb; font-weight:600; text-decoration:none; }
+    .version-banner a:hover { text-decoration:underline; }
     .app-brand { display:flex; gap:10px; align-items:center; padding:10px 14px; }
     .app-badge { width:32px; height:32px; display:grid; place-items:center; border-radius:7px;
       background:var(--ui-primary); color:var(--ui-on-primary); font-size:10px; font-weight:750; letter-spacing:1px; }
@@ -107,6 +119,8 @@
       .app-subtitle { font-size:10px; }
       .app-actions .button-label { display:none; }
       .app-actions .ui-button { width:40px; padding:0; }
+      .version-tab { min-height:40px; padding:0 9px; font-size:12px; }
+      .version-tab .version-pill-new { display:none; }
       .control-panel summary { width:136px; padding:16px 10px; font-size:12px; }
       .empty-card { padding:28px 24px; }
       .empty-card h1 { font-size:22px; }
@@ -123,6 +137,10 @@
       <div class="app-badge" aria-hidden="true">PUR</div>
       <div><div class="app-title">PureRef Viewer</div><div class="app-subtitle">Your boards, right here.</div></div>
     </div>
+    <nav class="version-switch" aria-label="PureRef web versions">
+      <a class="version-tab active" href="./v1/" aria-current="page" title="Original v1 Read-Only Viewer (archived at /v1/)">v1 Viewer</a>
+      <a class="version-tab" href="./v2/" title="Open Version 2 Editor — edit and save PureRef 2.x .pur files">v2 Editor <span class="version-pill-new">Edit &amp; Save</span></a>
+    </nav>
     <div class="app-actions" aria-label="Interface settings">
       <button id="theme-btn" type="button" class="ui-button" aria-label="Switch to dark mode" title="Switch to dark mode" aria-pressed="false" onclick="toggleTheme()">
         <svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
@@ -680,7 +698,8 @@ let n=ey.get(e.id),i=n?eb.get(n.image):void 0;if(n&&i){let r=U(i.id,t,n.points,n
           e.kind==="error" && (0,t.jsxs)("div",{role:"alert",className:"error-message",children:[(0,t.jsx)("strong",{children:e.title}),(0,t.jsx)("p",{children:e.message})]}),
           (0,t.jsx)("button",{type:"button",onClick:k,className:ek,children:e.kind==="error" ? "Choose another file" : "Open a .pur file"}),
           (0,t.jsx)("p",{className:"muted",children:"PureRef 1.x & 2.x · Works offline"}),
-          (0,t.jsx)("p",{className:"muted",children:"Your files stay on this device. Nothing is uploaded."})
+          (0,t.jsx)("p",{className:"muted",children:"Your files stay on this device. Nothing is uploaded."}),
+          (0,t.jsxs)("p",{className:"version-banner",children:["Need to edit & save .pur files? ",(0,t.jsx)("a",{href:"./v2/",children:"Open Version 2 Editor →"})," · ",(0,t.jsx)("a",{href:"./v1/",children:"Pure v1 Archive"})]})
         ]})
       ]})
     }),
