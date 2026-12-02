@@ -363,9 +363,9 @@ async function run() {
   assert.equal(v1Grp1.background, '#3366ff80');
 
   // 9. Verify PureRef 2.1 displaced-header container + Latin-1 TEXT QVariant round-trip
-  // Build a synthetic PureRef 2.1 outer header (QString "2.1" + u32(0) + u64(dbSize) + padding)
+  // Build a synthetic PureRef 2.1 outer header (QString "2.1" + u32(0) + u64(dbSize) + thumbnail > 1 SQLite page)
   const dbForWrap = savedBytes;
-  const fakeHeaderLen = 256;
+  const fakeHeaderLen = 4500;
   const fakeHeader = new Uint8Array(fakeHeaderLen);
   const hdv = new DataView(fakeHeader.buffer);
   hdv.setUint32(0, 6, false); // "2.1" UTF-16BE len = 6
