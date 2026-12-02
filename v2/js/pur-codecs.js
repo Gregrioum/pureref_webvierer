@@ -114,7 +114,7 @@
     return null;
   }
 
-  function unwrapPur2Container(fileBytes) {
+  function unwrapPur2Container(fileBytes, { inPlace = false } = {}) {
     const sqliteOff = findSqliteMagicOffset(fileBytes);
     if (sqliteOff < 0) {
       throw new Error('No SQLite PureRef 2.x database found in this file.');
@@ -126,10 +126,17 @@
     // Standard PureRef 2.x displaced-prefix layout:
     // header [0..headerLen-1], body [headerLen..sqliteOff-1], displaced SQLite start [sqliteOff..end]
     if (headerLen >= 100 && headerLen < sqliteOff) {
-      const dbBytes = new Uint8Array(sqliteOff);
-      dbBytes.set(fileBytes.subarray(sqliteOff), 0);
-      dbBytes.set(fileBytes.subarray(headerLen, sqliteOff), headerLen);
       const headerBytes = fileBytes.slice(0, headerLen);
+      let dbBytes;
+      if (inPlace) {
+        const tailBytes = fileBytes.slice(sqliteOff);
+        fileBytes.set(tailBytes, 0);
+        dbBytes = fileBytes.subarray(0, sqliteOff);
+      } else {
+        dbBytes = new Uint8Array(sqliteOff);
+        dbBytes.set(fileBytes.subarray(sqliteOff), 0);
+        dbBytes.set(fileBytes.subarray(headerLen, sqliteOff), headerLen);
+      }
       const dbSizeOffset = locateHeaderDbSizeOffset(headerBytes, sqliteOff);
       return {
         dbBytes,
@@ -1311,11 +1318,11 @@
       return findSqliteMagicOffset(bytes) >= 0;
     }
 
-    static open(SQL, fileBytes) {
+    static open(SQL, fileBytes, opts) {
       if (!(fileBytes instanceof Uint8Array) || fileBytes.length < 100) {
         throw new Error('File is too small to be a PureRef 2.x board.');
       }
-      const { dbBytes, container } = unwrapPur2Container(fileBytes);
+      const { dbBytes, container } = unwrapPur2Container(fileBytes, opts);
       const db = new SQL.Database(dbBytes);
       try {
         const tables = new Set();

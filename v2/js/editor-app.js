@@ -355,7 +355,7 @@
         board = C.parsePur1(bytes);
       } else {
         const SQL = await getSqlJs();
-        doc = C.Pur2Document.open(SQL, bytes);
+        doc = C.Pur2Document.open(SQL, bytes, { inPlace: true });
         board = doc.getBoardView();
       }
 
