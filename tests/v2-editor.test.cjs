@@ -362,8 +362,49 @@ async function run() {
   const v1Grp1 = v1Board.layout.items.find((it) => it.kind === 'group' && it.id === 1);
   assert.equal(v1Grp1.background, '#3366ff80');
 
+  // 9. Verify PureRef 2.1 displaced-header container + Latin-1 TEXT QVariant round-trip
+  // Build a synthetic PureRef 2.1 outer header (QString "2.1" + u32(0) + u64(dbSize) + padding)
+  const dbForWrap = savedBytes;
+  const fakeHeaderLen = 256;
+  const fakeHeader = new Uint8Array(fakeHeaderLen);
+  const hdv = new DataView(fakeHeader.buffer);
+  hdv.setUint32(0, 6, false); // "2.1" UTF-16BE len = 6
+  hdv.setUint16(4, 0x32, false);
+  hdv.setUint16(6, 0x2e, false);
+  hdv.setUint16(8, 0x31, false);
+  hdv.setUint32(10, 0, false);
+  hdv.setUint32(14, Math.floor(dbForWrap.length / 0x100000000), false);
+  hdv.setUint32(18, dbForWrap.length >>> 0, false);
+  const wrappedPur = C.rewrapPur2Container(dbForWrap, {
+    kind: 'pur2-displaced',
+    headerBytes: fakeHeader,
+    dbSizeOffset: 14
+  });
+  assert.equal(wrappedPur.length, dbForWrap.length + fakeHeaderLen);
+  assert.equal(wrappedPur[0], 0); // starts with PureRef header, NOT "SQLite format 3"
+
+  const wrappedDoc = C.Pur2Document.open(SQL, wrappedPur);
+  assert.equal(wrappedDoc.container.kind, 'pur2-displaced');
+  assert.equal(wrappedDoc.container.dbSizeOffset, 14);
+  wrappedDoc.addNote({ text: 'Added inside displaced container', x: 10, y: 20 });
+  const reExported = wrappedDoc.exportBytes();
+  wrappedDoc.close();
+
+  // Re-open reExported in both v2 and v1!
+  const reOpenedWrapped = C.Pur2Document.open(SQL, reExported);
+  assert.equal(reOpenedWrapped.db.exec('PRAGMA integrity_check;')[0].values[0][0], 'ok');
+  assert.ok(reOpenedWrapped.items.some((it) => it.kind === 'note' && it.text === 'Added inside displaced container'));
+  reOpenedWrapped.close();
+
+  const v1WrappedBoard = await v1.parsePur2({
+    size: reExported.length,
+    read: async (off, len) => reExported.slice(off, off + len)
+  });
+  assert.equal(v1WrappedBoard.formatVersion, 2);
+  assert.ok(v1WrappedBoard.layout.items.some((it) => it.kind === 'note' && it.text === 'Added inside displaced container'));
+
   console.log(
-    'PASS: v2 codecs, SQLite in-place edits, unknown-column preservation, undo/redo, and v1 index.html round-trip verified.'
+    'PASS: v2 codecs, SQLite in-place edits, displaced PureRef 2.1 container, unknown-column preservation, undo/redo, and v1 index.html round-trip verified.'
   );
 }
 

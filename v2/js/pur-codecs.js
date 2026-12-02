@@ -66,6 +66,113 @@
     return null;
   }
 
+  function bytesToLatin1(bytes) {
+    if (!bytes) return '';
+    // Build in chunks to avoid call stack limits on large stroke blobs
+    let out = '';
+    const CHUNK = 8192;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      out += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+    }
+    return out;
+  }
+
+  function writeU64BE(buf, off, val) {
+    const hi = Math.floor(val / 0x100000000);
+    const lo = val >>> 0;
+    writeU32BE(buf, off, hi);
+    writeU32BE(buf, off + 4, lo);
+  }
+
+  // PureRef 2.x outer container unwrapper & rewrapper:
+  // PureRef 2.x stores a Qt QDataStream header + JPEG thumbnail of length H at bytes [0..H-1],
+  // SQLite bytes [H..sqliteDbSize-1] in place at [H..sqliteDbSize-1], and moves SQLite bytes
+  // [0..H-1] (starting with "SQLite format 3\0") to the end of the file at [sqliteDbSize..fileSize-1].
+  function findSqliteMagicOffset(bytes) {
+    if (!bytes || bytes.length < 100) return -1;
+    if (indexOfBytes(bytes.subarray(0, 16), SQLITE_MAGIC) === 0) return 0;
+    const tailStart = Math.max(0, bytes.length - 2 * 1024 * 1024);
+    const tailHit = indexOfBytes(bytes, SQLITE_MAGIC, tailStart);
+    if (tailHit >= 0) return tailHit;
+    return indexOfBytes(bytes, SQLITE_MAGIC, 0);
+  }
+
+  function locateHeaderDbSizeOffset(headerBytes, expectedDbSize) {
+    if (!headerBytes || headerBytes.length < 22) return null;
+    const fmtLen = readU32BE(headerBytes, 0);
+    if (fmtLen >= 2 && fmtLen <= 64 && fmtLen % 2 === 0 && 4 + fmtLen + 12 <= headerBytes.length) {
+      const candidate = 4 + fmtLen + 4; // QString(formatVer) + u32(0) + u64(sqliteDbSize)
+      if (readU64BE(headerBytes, candidate) === expectedDbSize) {
+        return candidate;
+      }
+    }
+    // Fallback scan for exact u64 match in first 128 bytes of header
+    const limit = Math.min(headerBytes.length - 8, 128);
+    for (let off = 0; off <= limit; off += 2) {
+      if (readU64BE(headerBytes, off) === expectedDbSize) return off;
+    }
+    return null;
+  }
+
+  function unwrapPur2Container(fileBytes) {
+    const sqliteOff = findSqliteMagicOffset(fileBytes);
+    if (sqliteOff < 0) {
+      throw new Error('No SQLite PureRef 2.x database found in this file.');
+    }
+    if (sqliteOff === 0) {
+      return { dbBytes: fileBytes, container: null };
+    }
+    const headerLen = fileBytes.length - sqliteOff;
+    // Standard PureRef 2.x displaced-prefix layout:
+    // header [0..headerLen-1], body [headerLen..sqliteOff-1], displaced SQLite start [sqliteOff..end]
+    if (headerLen >= 100 && headerLen < sqliteOff) {
+      const dbBytes = new Uint8Array(sqliteOff);
+      dbBytes.set(fileBytes.subarray(sqliteOff), 0);
+      dbBytes.set(fileBytes.subarray(headerLen, sqliteOff), headerLen);
+      const headerBytes = fileBytes.slice(0, headerLen);
+      const dbSizeOffset = locateHeaderDbSizeOffset(headerBytes, sqliteOff);
+      return {
+        dbBytes,
+        container: {
+          kind: 'pur2-displaced',
+          headerBytes,
+          dbSizeOffset
+        }
+      };
+    }
+    // Fallback: simple prefixed SQLite DB
+    return {
+      dbBytes: fileBytes.subarray(sqliteOff),
+      container: {
+        kind: 'prefix',
+        prefixBytes: fileBytes.slice(0, sqliteOff)
+      }
+    };
+  }
+
+  function rewrapPur2Container(dbBytes, container) {
+    if (!container) return dbBytes;
+    if (container.kind === 'pur2-displaced') {
+      const H = container.headerBytes.length;
+      if (dbBytes.length < H) {
+        throw new Error('Exported SQLite database is smaller than PureRef container header.');
+      }
+      const header = new Uint8Array(container.headerBytes);
+      if (container.dbSizeOffset != null) {
+        writeU64BE(header, container.dbSizeOffset, dbBytes.length);
+      }
+      const out = new Uint8Array(dbBytes.length + H);
+      out.set(header, 0);
+      out.set(dbBytes.subarray(H), H);
+      out.set(dbBytes.subarray(0, H), dbBytes.length);
+      return out;
+    }
+    if (container.kind === 'prefix' && container.prefixBytes?.length) {
+      return concatBytes([container.prefixBytes, dbBytes]);
+    }
+    return dbBytes;
+  }
+
   function indexOfBytes(haystack, needle, start = 0) {
     const end = haystack.length - needle.length;
     outer: for (let i = start; i <= end; i++) {
@@ -440,9 +547,9 @@
         return out;
       }
     }
-    // Standard Qt QVariant(QTransform): type 81 (QMetaType::QTransform), isNull=0, 9 doubles
+    // Standard Qt QVariant(QTransform): type 80 (Qt5 QMetaType::QTransform), isNull=0, 9 doubles
     const out = new Uint8Array(5 + 72);
-    writeU32BE(out, 0, 81);
+    writeU32BE(out, 0, 80);
     out[4] = 0;
     writeQTransformAt(out, 5, matrix);
     return out;
@@ -1164,12 +1271,13 @@
   // Pur2Document — Live SQLite-backed Editable PureRef 2.x Board
   // ---------------------------------------------------------------------------
   class Pur2Document {
-    constructor(db, prefixBytes) {
+    constructor(db, container) {
       this.db = db;
-      this.prefixBytes = prefixBytes || new Uint8Array(0);
+      this.container = container || null;
       this.formatVersion = 2;
       this.editable = true;
       this.schemas = new Map();
+      this.binaryAsText = new Map();
       this.templates = {
         transformBlob: null,
         transformOffset: null,
@@ -1200,24 +1308,14 @@
     }
 
     static isSqlitePur(bytes) {
-      if (!bytes || bytes.length < 100) return false;
-      if (indexOfBytes(bytes.subarray(0, 16), SQLITE_MAGIC) === 0) return true;
-      return indexOfBytes(bytes, SQLITE_MAGIC) >= 0;
+      return findSqliteMagicOffset(bytes) >= 0;
     }
 
     static open(SQL, fileBytes) {
       if (!(fileBytes instanceof Uint8Array) || fileBytes.length < 100) {
         throw new Error('File is too small to be a PureRef 2.x board.');
       }
-      let offset = indexOfBytes(fileBytes.subarray(0, 16), SQLITE_MAGIC);
-      if (offset < 0) {
-        offset = indexOfBytes(fileBytes, SQLITE_MAGIC);
-      }
-      if (offset < 0) {
-        throw new Error('No SQLite PureRef 2.x database found in this file.');
-      }
-      const prefix = offset > 0 ? fileBytes.slice(0, offset) : new Uint8Array(0);
-      const dbBytes = offset > 0 ? fileBytes.subarray(offset) : fileBytes;
+      const { dbBytes, container } = unwrapPur2Container(fileBytes);
       const db = new SQL.Database(dbBytes);
       try {
         const tables = new Set();
@@ -1229,7 +1327,7 @@
           db.close();
           throw new Error('SQLite database does not contain PureRef 2.x tables.');
         }
-        return new Pur2Document(db, prefix);
+        return new Pur2Document(db, container);
       } catch (err) {
         try {
           db.close();
@@ -1293,8 +1391,34 @@
       return (row ? Number(row.maxId) : 0) + 1;
     }
 
+    _recordStorageFormat(table, col, val) {
+      const key = `${table}.${col}`;
+      if (this.binaryAsText.has(key) || val == null) return;
+      if (typeof val === 'string') this.binaryAsText.set(key, true);
+      else if (val instanceof Uint8Array) this.binaryAsText.set(key, false);
+    }
+
+    _encodeDbBinary(table, col, bytes) {
+      if (bytes == null) return null;
+      const key = `${table}.${col}`;
+      const useText = this.binaryAsText.has(key)
+        ? this.binaryAsText.get(key)
+        : this.container?.kind === 'pur2-displaced';
+      return useText ? bytesToLatin1(bytes) : bytes;
+    }
+
     _nextSortOrder(itemId) {
       const sample = this.templates.itemDefaults?.sort_order;
+      const sampleBytes = toUint8Array(sample);
+      if (sampleBytes && indexOfAscii(sampleBytes, 'BigRational') >= 0) {
+        // PureRef 2.x BigRational QVariant: [21B header][sign=1,0,len=1,num][sign=1,0,len=1,den=1]
+        const out = new Uint8Array(sampleBytes);
+        const markerEnd = indexOfAscii(out, 'BigRational') + 12; // includes '\0'
+        if (markerEnd + 16 <= out.length) {
+          writeU32BE(out, markerEnd + 12, Math.max(1, itemId));
+        }
+        return this._encodeDbBinary('items', 'sort_order', out);
+      }
       if (sample instanceof Uint8Array) return new Uint8Array(sample);
       if (typeof sample === 'string') return String(itemId).padStart(Math.max(4, sample.length), '0');
       return Math.max(2, itemId + 1);
@@ -1352,6 +1476,7 @@
         const rows = this._queryAll('SELECT * FROM metadata LIMIT 1');
         if (rows.length) {
           this.metadataRow = rows[0];
+          this._recordStorageFormat('metadata', 'scene_rect', rows[0].scene_rect);
           const rectBlob = toUint8Array(rows[0].scene_rect);
           if (rectBlob) {
             const found = findQRectF(rectBlob);
@@ -1366,6 +1491,8 @@
         this.templates.itemDefaults = rawItems[0];
       }
       for (const row of rawItems) {
+        this._recordStorageFormat('items', 'transform', row.transform);
+        this._recordStorageFormat('items', 'sort_order', row.sort_order);
         const tBlob = toUint8Array(row.transform);
         const parsedT = tBlob ? findQTransform(tBlob) : null;
         if (parsedT && !this.templates.transformBlob) {
@@ -1415,6 +1542,8 @@
       const referencedImageIds = new Set();
       for (const row of rawImageItems) {
         if (this.itemRecords.has(row.id)) referencedImageIds.add(row.image);
+        this._recordStorageFormat('items_images', 'image_transform', row.image_transform);
+        this._recordStorageFormat('items_images', 'image_bounds', row.image_bounds);
         const cropBlob = toUint8Array(row.image_transform);
         const boundsBlob = toUint8Array(row.image_bounds);
         const parsedCrop = cropBlob ? findQTransform(cropBlob) : null;
@@ -1477,6 +1606,7 @@
           this.templates.itemNoteDefaults = rawNotes[0];
         }
         for (const row of rawNotes) {
+          this._recordStorageFormat('items_notes', 'fixed_size', row.fixed_size);
           const fsBlob = toUint8Array(row.fixed_size);
           const parsedSize = fsBlob ? findQSizeF(fsBlob) : null;
           if (fsBlob && parsedSize && !this.templates.noteFixedSizeBlob) {
@@ -1515,6 +1645,7 @@
           this.templates.itemDrawingDefaults = rawDrawings[0];
         }
         for (const row of rawDrawings) {
+          this._recordStorageFormat('items_drawings', 'strokes', row.strokes);
           const blob = toUint8Array(row.strokes);
           try {
             const decoded = decodeStrokes(blob);
@@ -1807,10 +1938,14 @@
               const parentWorld = this._parentWorldMatrix(rec.parent);
               const invParent = invertMatrix(parentWorld) || IDENTITY_MATRIX;
               const local = mulMatrix(matrix, invParent);
-              const blob = encodeQTransform(
-                local,
-                rec.rawTransform || this.templates.transformBlob,
-                rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+              const blob = this._encodeDbBinary(
+                'items',
+                'transform',
+                encodeQTransform(
+                  local,
+                  rec.rawTransform || this.templates.transformBlob,
+                  rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+                )
               );
               this._exec('UPDATE items SET "transform" = ? WHERE id = ?', [blob, id]);
             }
@@ -1845,10 +1980,14 @@
             const newParentWorld = this._parentWorldMatrix(parent);
             const invNewParent = invertMatrix(newParentWorld) || IDENTITY_MATRIX;
             const newLocal = mulMatrix(worldBefore, invNewParent);
-            const blob = encodeQTransform(
-              newLocal,
-              rec.rawTransform || this.templates.transformBlob,
-              rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+            const blob = this._encodeDbBinary(
+              'items',
+              'transform',
+              encodeQTransform(
+                newLocal,
+                rec.rawTransform || this.templates.transformBlob,
+                rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+              )
             );
             sets.push('"parent" = ?', '"transform" = ?');
             params.push(parent, blob);
@@ -1919,11 +2058,15 @@
             params.push(merged.background ? cssToArgb(merged.background) : '#00000000');
           }
           if (this.hasColumn('items_notes', 'fixed_size')) {
-            const fsBlob = encodeQSizeF(
-              merged.width,
-              item.height,
-              item.rawFixedSize || this.templates.noteFixedSizeBlob,
-              item.rawFixedSize ? item.fixedSizeOffset : null
+            const fsBlob = this._encodeDbBinary(
+              'items_notes',
+              'fixed_size',
+              encodeQSizeF(
+                merged.width,
+                item.height,
+                item.rawFixedSize || this.templates.noteFixedSizeBlob,
+                item.rawFixedSize ? item.fixedSizeOffset : null
+              )
             );
             sets.push('"fixed_size" = ?');
             params.push(fsBlob);
@@ -1956,9 +2099,13 @@
         'Edit drawing',
         () => ({ items_drawings: [id] }),
         () => {
-          const blob = encodeStrokes(
-            strokes,
-            item.rawStrokes || this.templates.drawingStrokesBlob
+          const blob = this._encodeDbBinary(
+            'items_drawings',
+            'strokes',
+            encodeStrokes(
+              strokes,
+              item.rawStrokes || this.templates.drawingStrokesBlob
+            )
           );
           this._exec('UPDATE items_drawings SET "strokes" = ? WHERE id = ?', [blob, id]);
         }
@@ -1973,9 +2120,13 @@
         () => ({ items_images: [id] }),
         () => {
           const pts = rectToClipPoints(clipRect);
-          const boundsBlob = encodePainterPathBlob(
-            pts,
-            item.rawBounds || this.templates.imageBoundsBlob
+          const boundsBlob = this._encodeDbBinary(
+            'items_images',
+            'image_bounds',
+            encodePainterPathBlob(
+              pts,
+              item.rawBounds || this.templates.imageBoundsBlob
+            )
           );
           const sets = [];
           const params = [];
@@ -2032,10 +2183,14 @@
                 this.templates.imageDefaults
               );
             }
-            const tBlob = encodeQTransform(
-              [1, 0, 0, 1, x, y],
-              this.templates.transformBlob,
-              this.templates.transformOffset
+            const tBlob = this._encodeDbBinary(
+              'items',
+              'transform',
+              encodeQTransform(
+                [1, 0, 0, 1, x, y],
+                this.templates.transformBlob,
+                this.templates.transformOffset
+              )
             );
             this._insertWithSchema(
               'items',
@@ -2052,13 +2207,21 @@
             // PureRef image_transform maps image coordinates relative to item space:
             // v1 computes imageMatrix = [1,0,0,1,-w,-h] * inv(crop)
             // For centered image at [-w/2, -h/2]: inv(crop) = [1,0,0,1,w/2,h/2] => crop = [1,0,0,1,-w/2,-h/2]
-            const cropBlob = encodeQTransform(
-              [1, 0, 0, 1, -w / 2, -h / 2],
-              this.templates.imageTransformBlob
+            const cropBlob = this._encodeDbBinary(
+              'items_images',
+              'image_transform',
+              encodeQTransform(
+                [1, 0, 0, 1, -w / 2, -h / 2],
+                this.templates.imageTransformBlob
+              )
             );
-            const boundsBlob = encodePainterPathBlob(
-              rectToClipPoints({ x: -w / 2, y: -h / 2, width: w, height: h }),
-              this.templates.imageBoundsBlob
+            const boundsBlob = this._encodeDbBinary(
+              'items_images',
+              'image_bounds',
+              encodePainterPathBlob(
+                rectToClipPoints({ x: -w / 2, y: -h / 2, width: w, height: h }),
+                this.templates.imageBoundsBlob
+              )
             );
             this._insertWithSchema(
               'items_images',
@@ -2110,10 +2273,14 @@
         () => {
           this._exec('BEGIN TRANSACTION');
           try {
-            const tBlob = encodeQTransform(
-              [1, 0, 0, 1, x, y],
-              this.templates.transformBlob,
-              this.templates.transformOffset
+            const tBlob = this._encodeDbBinary(
+              'items',
+              'transform',
+              encodeQTransform(
+                [1, 0, 0, 1, x, y],
+                this.templates.transformBlob,
+                this.templates.transformOffset
+              )
             );
             this._insertWithSchema(
               'items',
@@ -2128,7 +2295,11 @@
               this.templates.itemDefaults
             );
             const html = buildNoteHtml({ text, fontSize, color, bold, italic, align });
-            const fsBlob = encodeQSizeF(width, null, this.templates.noteFixedSizeBlob);
+            const fsBlob = this._encodeDbBinary(
+              'items_notes',
+              'fixed_size',
+              encodeQSizeF(width, null, this.templates.noteFixedSizeBlob)
+            );
             this._insertWithSchema(
               'items_notes',
               {
@@ -2164,10 +2335,14 @@
         () => {
           this._exec('BEGIN TRANSACTION');
           try {
-            const tBlob = encodeQTransform(
-              [1, 0, 0, 1, x, y],
-              this.templates.transformBlob,
-              this.templates.transformOffset
+            const tBlob = this._encodeDbBinary(
+              'items',
+              'transform',
+              encodeQTransform(
+                [1, 0, 0, 1, x, y],
+                this.templates.transformBlob,
+                this.templates.transformOffset
+              )
             );
             this._insertWithSchema(
               'items',
@@ -2181,7 +2356,11 @@
               },
               this.templates.itemDefaults
             );
-            const strokesBlob = encodeStrokes(strokes, this.templates.drawingStrokesBlob);
+            const strokesBlob = this._encodeDbBinary(
+              'items_drawings',
+              'strokes',
+              encodeStrokes(strokes, this.templates.drawingStrokesBlob)
+            );
             this._insertWithSchema(
               'items_drawings',
               {
@@ -2228,10 +2407,14 @@
         () => {
           this._exec('BEGIN TRANSACTION');
           try {
-            const groupBlob = encodeQTransform(
-              groupWorld,
-              this.templates.transformBlob,
-              this.templates.transformOffset
+            const groupBlob = this._encodeDbBinary(
+              'items',
+              'transform',
+              encodeQTransform(
+                groupWorld,
+                this.templates.transformBlob,
+                this.templates.transformOffset
+              )
             );
             this._insertWithSchema(
               'items',
@@ -2257,10 +2440,14 @@
               const rec = this.itemRecords.get(cid);
               const world = this.getWorldMatrix(cid);
               const local = mulMatrix(world, invGroupWorld);
-              const cBlob = encodeQTransform(
-                local,
-                rec.rawTransform || this.templates.transformBlob,
-                rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+              const cBlob = this._encodeDbBinary(
+                'items',
+                'transform',
+                encodeQTransform(
+                  local,
+                  rec.rawTransform || this.templates.transformBlob,
+                  rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+                )
               );
               this._exec('UPDATE items SET "parent" = ?, "transform" = ? WHERE id = ?', [
                 newGroupId,
@@ -2302,10 +2489,14 @@
               const rec = this.itemRecords.get(cid);
               const world = this.getWorldMatrix(cid);
               const local = mulMatrix(world, invNewParent);
-              const blob = encodeQTransform(
-                local,
-                rec.rawTransform || this.templates.transformBlob,
-                rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+              const blob = this._encodeDbBinary(
+                'items',
+                'transform',
+                encodeQTransform(
+                  local,
+                  rec.rawTransform || this.templates.transformBlob,
+                  rec.rawTransform ? rec.transformOffset : this.templates.transformOffset
+                )
               );
               this._exec('UPDATE items SET "parent" = ?, "transform" = ? WHERE id = ?', [
                 newParent,
@@ -2392,7 +2583,8 @@
               height: Math.max(10, b.maxY - b.minY + pad * 2)
             };
             const origBlob = toUint8Array(this.metadataRow.scene_rect);
-            const patched = patchQRectF(origBlob, newRect);
+            const patchedRaw = patchQRectF(origBlob, newRect);
+            const patched = patchedRaw ? this._encodeDbBinary('metadata', 'scene_rect', patchedRaw) : null;
             if (patched && this.hasColumn('metadata', 'id') && this.metadataRow.id != null) {
               this._exec('UPDATE metadata SET "scene_rect" = ? WHERE id = ?', [
                 patched,
@@ -2410,10 +2602,7 @@
       }
 
       const dbBytes = this.db.export();
-      if (this.prefixBytes && this.prefixBytes.length > 0) {
-        return concatBytes([this.prefixBytes, dbBytes]);
-      }
-      return dbBytes;
+      return rewrapPur2Container(dbBytes, this.container);
     }
   }
 
@@ -2916,6 +3105,9 @@
     probeImageDimensions,
     assignImageFileNames,
     Pur2Document,
+    unwrapPur2Container,
+    rewrapPur2Container,
+    bytesToLatin1,
     isPur1Header,
     parsePur1,
     ZipBuilder,
